@@ -66,21 +66,11 @@ impl Forest {
         for tree in self.trees.as_ref().unwrap() {
             if !tree.is_empty {
                 for (var, imp) in tree.get_importance() {
-                    if tree_imps.contains_key(&var) {
-                        let n_imp = &mut imp.to_vec();
-                        let mut n_vec = tree_imps[&var].to_vec();
-                        n_vec.append(n_imp);
-                        tree_imps.remove(&var);
-                        tree_imps.insert(var, n_vec);
-                    }
-                    else {
-                        tree_imps.insert(var, imp);
-                    }
+                    tree_imps.entry(var).or_default().extend(imp);
                 }
             }
         };
         for (var, imp) in tree_imps {
-            //var_imps.insert(var, statistics::mean(&imp.iter().map(|x| x).collect()));
             var_imps.insert(var, imp.iter().sum());
         };
         var_imps
@@ -91,8 +81,8 @@ impl Forest {
         let mut vars: Vec<usize> = Vec::new();
         let tree_imps = self.get_var_importances();
         let importances: Vec<&f64> = tree_imps.values().collect();
-        let imp_mean: f64 = statistics::mean(&importances);
-        let imp_sd: f64 = statistics::std_deviation(&importances);
+        let imp_mean: f64 = statistics::positive_mean(&importances);
+        let imp_sd: f64 = statistics::positive_std(&importances);
         println!("{:?}", imp_mean);
         for (var, imp) in tree_imps {
             if ((imp - imp_mean) / imp_sd) >= z_keep {

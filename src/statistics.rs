@@ -1,38 +1,38 @@
-pub fn mean(data: &Vec<&f64>) -> f64 {
-    let sum: f64 = data.iter().filter_map(|value| 
-        match **value {
-            x if x >= 0. => Some(x),
-            _ => None 
-        }).sum();
-    let count = data.len();
-    match count {
-        0 => return 0.,
-        _ => {sum / count as f64}
-    }
+//! Summary statistics used in variant-importance aggregation.
+//!
+//! Both functions **skip negative values**. Negatives in this codebase encode
+//! shuffle-baseline penalties (see `tree.rs`), not measurements; the selection-forest
+//! z-score cutoff defines "what real signal looks like" using only positive
+//! importances, then compares every variant (including penalized ones) against
+//! that distribution.
 
-}
-
-pub fn std_deviation(data: &Vec<&f64>) -> f64 {
-    let data_mean = mean(data);
-    let count = data.iter().filter_map(|value| 
-        match **value {
-            x if x >= 0. => Some(x),
-            _ => None 
-        }).count();
-    match count {
-        0 => return 0.,
-        _ => {
-            let variance = data.iter().filter_map(|value| 
-                match **value {
-                    x if x >= 0. => {
-                        let diff = data_mean - x;
-                        Some(diff * diff)
-                    },
-                    _ => None
-            }).sum::<f64>() / count as f64;
-            variance.sqrt()
+/// Arithmetic mean of non-negative entries. Returns 0.0 when none qualify.
+pub fn positive_mean(data: &[&f64]) -> f64 {
+    let mut n: u64 = 0;
+    let mut sum: f64 = 0.0;
+    for &&x in data {
+        if x >= 0.0 {
+            n += 1;
+            sum += x;
         }
     }
+    if n == 0 { 0.0 } else { sum / n as f64 }
 }
 
-
+/// Population standard deviation of non-negative entries (divides by N, not N-1).
+/// Single-pass Welford's algorithm. Returns 0.0 when no entries qualify.
+pub fn positive_std(data: &[&f64]) -> f64 {
+    let mut n: u64 = 0;
+    let mut mean: f64 = 0.0;
+    let mut m2: f64 = 0.0;
+    for &&x in data {
+        if x >= 0.0 {
+            n += 1;
+            let delta = x - mean;
+            mean += delta / n as f64;
+            let delta2 = x - mean;
+            m2 += delta * delta2;
+        }
+    }
+    if n == 0 { 0.0 } else { (m2 / n as f64).sqrt() }
+}

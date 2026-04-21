@@ -11,41 +11,58 @@ pub mod statistics;
 
 use clap::Parser;
 
+/// Find genetic interactions from GWAS-scale data
 #[derive(Parser, Debug)]
-#[clap(author, version, about = "Find genetic interactions from GWAS-scale data", long_about = None)]
+#[command(author, version, about, long_about = None)]
 struct Args {
-    #[clap(long, help="Provide more verbose output")]
+    /// Provide more verbose output
+    #[arg(long)]
     verbose: bool,
-    #[clap(short, long, help="Path to input file")]
+    /// Path to input file
+    #[arg(short, long)]
     file_path: String,
-    #[clap(long, help="Path to file with variant names.")]
+    /// Path to file with variant names
+    #[arg(long)]
     variant_file_path: String,
-    #[clap(long, help="Number of trees in selection forest.")]
+    /// Number of trees in selection forest
+    #[arg(long)]
     n_tree: i32,
-    #[clap(long, help="MTRY fraction for selection forest.")]
+    /// MTRY fraction for selection forest
+    #[arg(long)]
     mtry: f64,
-    #[clap(long, help="Max depth for selection forest.")]
+    /// Max depth for selection forest
+    #[arg(long)]
     max_depth: i32,
-    #[clap(long, help="Subject fraction for selection forest.")]
+    /// Subject fraction for selection forest
+    #[arg(long)]
     subj_fraction: f64,
-    #[clap(long, help="Number of trees for iterative forest.")]
+    /// Number of trees for iterative forest
+    #[arg(long)]
     n_tree_2: i32,
-    #[clap(long, help="MTRY fraction for iterative forest.")]
+    /// MTRY fraction for iterative forest
+    #[arg(long)]
     mtry_2: f64,
-    #[clap(long, help="Max depth for iterative forest.")]
+    /// Max depth for iterative forest
+    #[arg(long)]
     max_depth_2: i32,
-    #[clap(long, help="Subject fraction for iterative forest.")]
+    /// Subject fraction for iterative forest
+    #[arg(long)]
     subj_fraction_2: f64,
-    #[clap(long, help="Number of iterations for iterative forest.")]
+    /// Number of iterations for iterative forest
+    #[arg(long)]
     n_iter: usize,
-    #[clap(long, help="Z score to keep variants after selection forest.")]
+    /// Z score to keep variants after selection forest
+    #[arg(long)]
     z_keep: f64,
-    #[clap(long, help="Outcome is a continuous variable.")]
+    /// Outcome is a continuous variable
+    #[arg(long)]
     continuous_outcome: bool,
-    #[clap(long, help="Write forest to stdout (very verbose output)")]
+    /// Write forest to stdout (very verbose output)
+    #[arg(long)]
     output_forest: bool,
-    #[clap(short, long, help="Number of threads to use.")]
-    threads: usize
+    /// Number of threads to use
+    #[arg(short, long)]
+    threads: usize,
 }
 
 
@@ -89,7 +106,7 @@ fn main() {
     f.print_var_importance(&variants);
     let k_vars = f.keep_vars(args.z_keep);
     eprintln!("Keeping {:?} variants and initiating iterative grow and prune.", &k_vars.len());
-    &data.set_genotype_indices(k_vars);
+    data.set_genotype_indices(k_vars);
     f.update_hyperparameters(hp2);
     for n in 1..&args.n_iter + 1 {
         eprintln!("Growing forest {:?} of {:?}", n, &args.n_iter);

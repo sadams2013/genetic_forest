@@ -106,15 +106,7 @@ impl Node {
             } else if importance < 0. {
                 importance = 0.
             }
-            if vi.contains_key(&n.var) {
-                let mut n_varvec = vi[&n.var].to_vec();
-                n_varvec.push(importance);
-                vi.remove(&n.var);
-                vi.insert(n.var, n_varvec);
-            }
-            else {
-                vi.insert(n.var, vec![importance]);
-            }
+            vi.entry(n.var).or_default().push(importance);
         }
         imp(self, &mut var_imp);
         return var_imp
@@ -278,7 +270,7 @@ impl<'a> NodeData<'a> {
 }
 
 pub fn calc_sdr(p: &Vec<&f64>, g: &Vec<&u8>) -> f64 {
-    let top_sd = statistics::std_deviation(p)as f64;
+    let top_sd = statistics::positive_std(p);
     let mut g0vec: Vec<&f64> = Vec::new();
     let mut g1vec: Vec<&f64> = Vec::new();
     for pg in p.iter().zip(g.iter()) {
@@ -289,8 +281,8 @@ pub fn calc_sdr(p: &Vec<&f64>, g: &Vec<&u8>) -> f64 {
             _ => panic!("variable mismatch?, {}, {}", pi, gi),
         }
     }
-    let g0sd = statistics::std_deviation(&g0vec) as f64;
-    let g1sd = statistics::std_deviation(&g1vec) as f64;
+    let g0sd = statistics::positive_std(&g0vec);
+    let g1sd = statistics::positive_std(&g1vec);
     if g0vec.len() == 0 || g1vec.len() == 0 {
         // prevents branching to the same or 100% correlated variant
         return 0.
