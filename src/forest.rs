@@ -7,6 +7,7 @@
 
 use crate::dataset::Dataset;
 use crate::statistics;
+use crate::store::GenotypeStore;
 use crate::tree;
 use crate::variants;
 
@@ -42,7 +43,7 @@ impl Forest {
         self.hyperparameters = hp;
     }
 
-    pub fn grow(&mut self, dataset: &Dataset) -> Result<(), io::Error> {
+    pub fn grow<S: GenotypeStore>(&mut self, dataset: &Dataset<S>) -> Result<(), io::Error> {
         let t: Vec<tree::Node> = (0..self.hyperparameters.n_tree)
             .into_par_iter()
             .progress_count(self.hyperparameters.n_tree as u64)
@@ -91,7 +92,7 @@ impl Forest {
     }
 }
 
-fn make_tree(dataset: &Dataset, hp: &HyperParameters) -> tree::Node {
+fn make_tree<S: GenotypeStore>(dataset: &Dataset<S>, hp: &HyperParameters) -> tree::Node {
     let sample = dataset.make_tree_sample(hp.mtry, hp.subj_fraction);
     tree::Node::grow(dataset, &sample, hp.max_depth, hp.continuous_outcome)
 }

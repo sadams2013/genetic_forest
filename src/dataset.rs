@@ -5,14 +5,17 @@
 //! random subsample: subject indices, variant indices, and a per-tree shuffled
 //! phenotype vector for the shuffle-baseline permutation test.
 
-use crate::store::{DenseStore, GenotypeStore};
+use crate::store::GenotypeStore;
 use rand::prelude::*;
 
-pub struct Dataset {
+/// Generic over `S: GenotypeStore` so the same forest code runs on either a
+/// `DenseStore` (CSV / symbolic path) or a `PackedStore` (VCF path).
+/// Monomorphization keeps `store.get` inlinable in the split hot loop.
+pub struct Dataset<S: GenotypeStore> {
     pub sample_ids: Vec<String>,
     pub phenotypes: Vec<f64>,
     pub continuous_outcome: bool,
-    pub store: DenseStore,
+    pub store: S,
     /// Variant indices the forest draws from. Starts at `0..n_variants`;
     /// narrowed by the stage-1 z-score prune.
     pub active_variants: Vec<usize>,
@@ -30,9 +33,9 @@ pub struct TreeSample {
     pub phenos_shuffled: Vec<f64>,
 }
 
-impl Dataset {
+impl<S: GenotypeStore> Dataset<S> {
     pub fn new(
-        store: DenseStore,
+        store: S,
         sample_ids: Vec<String>,
         phenotypes: Vec<f64>,
         continuous_outcome: bool,

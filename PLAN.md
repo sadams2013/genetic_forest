@@ -1,6 +1,6 @@
 # Modernization & Optimization Plan
 
-Living document. Reflects design discussion as of 2026-04-22.
+Living document. Reflects design discussion as of 2026-04-22 (Phase 2 complete).
 
 ## Goals
 
@@ -211,7 +211,7 @@ Each phase leaves the tool in a working state. Roughly ordered by dependency + v
 ### Phase 0 — cleanup (fast, unblocks everything) — **DONE**
 
 - [x] Fix `src/main.rs:92` unused-borrow warning.
-- [x] Bump clap 3.1 → 4.x (pinned to `~4.4`; clap 4.5+ pulls `clap_lex 1.x` which needs edition2024, not available on this host's Rust 1.75).
+- [x] Bump clap 3.1 → 4.x (originally pinned to `~4.4` under Rust 1.75; relaxed to `"4"` in Phase 2 after the toolchain bump).
 - [x] Pin all `*` deps in `Cargo.toml`.
 - [x] Delete `src/vcf.rs` and `src/genetic.rs` stubs (git remembers; we'll re-add as real modules in their respective phases).
 - [x] Single-pass `statistics::mean`/`std_deviation` with explicit "positive-only" naming (now `positive_mean` / `positive_std`, Welford's algorithm).
@@ -230,15 +230,20 @@ Each phase leaves the tool in a working state. Roughly ordered by dependency + v
 
 **Preserved quirk (flagged for Phase 6):** `Node::get_importance` subtracts child contributions via `(nl.node_n / n.n) as f64 * nl.score`. The original uses `usize / usize` division inside the cast, which is always 0 in practice (node_n < n for every child). The rewrite preserves this for behavior parity; revisit during null-shuffle calibration in Phase 6.
 
-### Phase 2 — packed in-memory store + VCF loader
+### Phase 2 — packed in-memory store + VCF loader — **DONE**
 
-- [ ] Generalize `Dataset` / `Forest` / `Tree` over `S: GenotypeStore` (currently hard-coded to `DenseStore`). Pure refactor, no behavior change.
-- [ ] Introduce clap subcommand harness: `run` (current CSV behavior preserved behind a `--csv` flag for dev/test), plus placeholders for `scan` / `symbolic`.
-- [ ] `PackedStore` (new `src/store.rs` impl): 2-bit column-major, 256-entry LUT decode, `GenotypeStore` impl.
-- [ ] VCF loader via `noodles` streaming into `PackedStore`. Bi-allelic SNP filter, MAF floor, missingness ceiling — all computed on pre-imputation call counts.
-- [ ] Encoding flag (`--encoding dominant`; additive/recessive deferred).
-- [ ] Missing-genotype handling (`--missing drop|impute-major|impute-minor`).
-- [ ] Wire `run --vcf --pheno` end-to-end; CSV path stays alive temporarily and is removed in Phase 3 or 4.
+- [x] Generalize `Dataset` / `Forest` / `Tree` over `S: GenotypeStore` (currently hard-coded to `DenseStore`). Pure refactor, no behavior change. *(`Dataset<S>`, `Forest::grow<S>`, `Node::grow<S>`, `build<S>`, `calc_gini<S>`, `calc_sdr<S>` — generic throughout; monomorphizes so `store.get` inlines in the split hot loop.)*
+- [x] Introduce clap subcommand harness: `run` (current CSV behavior preserved behind a `--csv` flag for dev/test), plus placeholders for `scan` / `symbolic`. *(`scan` and `symbolic` exit with "not yet implemented" and a phase tag.)*
+- [x] `PackedStore` (new `src/store.rs` impl): 2-bit column-major, 256-entry LUT decode, `GenotypeStore` impl. *(Plus `#[cfg(test)]` round-trip tests: all-codes partial-last-byte, locality of `set`, dominant pattern.)*
+- [x] VCF loader via `noodles` streaming into `PackedStore` (`src/vcf.rs`). Two-pass (count survivors → allocate → fill). Bi-allelic SNP filter, MAF floor, missingness ceiling — all computed on pre-imputation call counts. Auto-detects `.vcf.gz` (bgzf) by extension.
+- [x] Encoding flag (`--encoding dominant`; additive/recessive deferred).
+- [x] Missing-genotype handling (`--missing drop|impute-major|impute-minor`).
+- [x] Wire `run --vcf --pheno` end-to-end; CSV path stays alive temporarily behind `--csv` and is removed in Phase 3 or 4. *(Phenotype TSV reader + sample-ID alignment in `reader.rs`; VCF-ID-preserving `Vec<Variant>` built from record IDs with `chr:pos:ref:alt` fallback.)*
+
+**Out-of-scope fixups landed here:**
+- [x] Toolchain bumped off Rust 1.75; pinned via `rust-toolchain.toml` (`stable`). Clap un-pinned from `~4.4` to `"4"`.
+- [x] Committed minimal VCF + phenotype fixtures (`test/tiny.vcf`, `test/tiny.phen`) for the VCF smoke path.
+- [x] `Node::grow` short-circuits on empty `sample_ixs` — small cohorts + phenotype-weighted sampling can produce zero-subject trees, which tripped the preserved Phase-1 integer-division quirk in `get_importance`. Full fix for the quirk itself is still Phase 6.
 
 ### Phase 3 — CLI redesign
 

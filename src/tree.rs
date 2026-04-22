@@ -41,13 +41,19 @@ impl Node {
         }
     }
 
-    pub fn grow(
-        dataset: &Dataset,
+    pub fn grow<S: GenotypeStore>(
+        dataset: &Dataset<S>,
         sample: &TreeSample,
         max_depth: i32,
         continuous_outcome: bool,
     ) -> Self {
         let tree_n = sample.sample_ixs.len();
+        // Empty subsamples (small cohorts + phenotype-weighted sampling can
+        // produce these) short-circuit; `get_importance` otherwise divides by
+        // `tree_n` and panics.
+        if tree_n == 0 {
+            return Node::empty_node();
+        }
         build(dataset, sample, &sample.sample_ixs, 0, max_depth, tree_n, continuous_outcome)
     }
 
@@ -96,8 +102,8 @@ impl Node {
     }
 }
 
-fn build(
-    dataset: &Dataset,
+fn build<S: GenotypeStore>(
+    dataset: &Dataset<S>,
     sample: &TreeSample,
     node_sample_ixs: &[usize],
     depth: i32,
@@ -179,9 +185,12 @@ fn build(
 /// Gini impurity for a binary split over `sample_ixs` at `variant`.
 /// Assumes binary phenotype (0/1) and binary genotype (0/1).
 /// Returns 1.0 for degenerate cases (empty input, all-NaN).
-pub fn calc_gini(
+///
+/// Generic over `S: GenotypeStore` (not `&dyn`) so `store.get` in the inner
+/// loop monomorphizes and inlines — this is the scoring hot path.
+pub fn calc_gini<S: GenotypeStore>(
     phenos: &[f64],
-    store: &dyn GenotypeStore,
+    store: &S,
     sample_ixs: &[usize],
     variant: usize,
 ) -> f64 {
@@ -218,9 +227,11 @@ pub fn calc_gini(
 /// Single-pass Welford's over the three groupings (parent, g==0 branch, g==1 branch).
 /// Returns 0 if one branch is empty or if the weighted branch SD does not improve
 /// on the parent SD — both are uninformative splits in the original algorithm.
-pub fn calc_sdr(
+///
+/// Generic over `S: GenotypeStore` for the same reason as `calc_gini`.
+pub fn calc_sdr<S: GenotypeStore>(
     phenos: &[f64],
-    store: &dyn GenotypeStore,
+    store: &S,
     sample_ixs: &[usize],
     variant: usize,
 ) -> f64 {

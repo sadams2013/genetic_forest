@@ -11,14 +11,32 @@ Rust CLI that finds genetic interactions from GWAS-scale data using an iterative
 ```bash
 cargo check          # fast type-check
 cargo build --release
-cargo run --release -- <args>
+cargo run --release -- <subcommand> <args>
 ```
 
-The CLI has many required flags (see `src/main.rs` `Args`). Minimum working invocation against generated test data:
+Toolchain is pinned via `rust-toolchain.toml` to `stable` (current host: 1.95).
+
+Subcommands: `run` (implemented), `scan` (Phase 5 stub), `symbolic` (Phase 4 stub).
+
+### `run` against a VCF + phenotype TSV (primary path)
 
 ```bash
-cargo run --release -- \
-  --file-path test/data.csv --variant-file-path test/data.vars \
+cargo run --release -- run \
+  --vcf cohort.vcf.gz --pheno cohort.phen \
+  --n-tree 10000 --mtry 0.01 --max-depth 4 --subj-fraction 0.666 \
+  --n-tree-2 1000 --mtry-2 0.1 --max-depth-2 4 --subj-fraction-2 0.666 \
+  --n-iter 10 --z-keep 0 --threads 8
+```
+
+VCF loader knobs (`--maf-floor`, `--missingness-ceiling`, `--encoding`, `--missing`) have sensible defaults (`0.01` / `0.05` / `dominant` / `impute-major`). VCF is parsed and packed in memory on every run; there is no on-disk cache.
+
+### `run` against CSV (transitional dev/test path)
+
+Kept alive while the VCF path matures; removed in Phase 3 or 4.
+
+```bash
+cargo run --release -- run \
+  --csv test/data.csv --variant-file-path test/data.vars \
   --n-tree 10000 --mtry 0.01 --max-depth 4 --subj-fraction 0.666 \
   --n-tree-2 1000 --mtry-2 0.1 --max-depth-2 4 --subj-fraction-2 0.666 \
   --n-iter 10 --z-keep 0 --threads 8
@@ -28,35 +46,33 @@ Best-known hyperparameters per `README.md`: `subj_fraction=2/3`, `mtry=0.01`, `n
 
 ## Test data
 
-No committed fixtures; `test/` is gitignored. Generate with:
+No committed fixtures; `test/` is gitignored except for tiny hand-authored VCF + phenotype used by smoke tests (`test/tiny.vcf`, `test/tiny.phen`).
+
+For the CSV path: generate with
 
 ```bash
 python3 scripts/generate_test_data.py <num_vars> <num_samples> <max_pheno> > test/data.csv
 # Variant ID file is optional — reader falls back to numeric IDs when missing.
 ```
 
-`scripts/convert_test_data.py` converts plink-style `.raw` output to the TSV format the reader expects (columns: `id`, `phenotype`, then genotype values).
+`scripts/convert_test_data.py` converts plink-style `.raw` output to the TSV format the CSV reader expects.
 
 ## Module map
 
-- `main.rs` — clap CLI, orchestrates selection → prune → iterate. `input_file_type` dispatches on suffix (csv/tsv only; `.gz` and others unsupported).
-- `reader.rs` — CSV/TSV reader, builds `Dataset` and `Vec<Variant>`.
-- `store.rs` — `GenotypeStore` trait + `DenseStore` (column-major `Vec<u8>`). Phase 2 will add a packed `.bed` backend behind the same trait.
-- `dataset.rs` — `Dataset` (store + phenotypes + sample IDs + active-variant filter) and `TreeSample` (per-tree subsample: subject indices, variant indices, shuffled-phenotype vector). Phenotype-weighted subject sampling for binary outcomes; uniform for continuous.
-- `tree.rs` — recursive `Node` decision tree. Nodes carry `Vec<usize>` subject indices only (no copies of genotype data). Splits on the best Gini (binary) or SDR (continuous); compares against a shuffled-phenotype baseline and sets `neg=true` when shuffle beats real, which later flips importance to a penalty.
-- `forest.rs` — `Forest::grow` parallel across trees via `rayon`. `get_var_importances` sums per-variant importances across trees; `keep_vars` returns variants with z ≥ `z_keep`.
+- `main.rs` — clap CLI with subcommands (`run` / `scan` / `symbolic`). `run` dispatches on `--vcf` vs `--csv` to build `Dataset<PackedStore>` or `Dataset<DenseStore>`; the rest of the pipeline (`run_pipeline`) is generic over `S: GenotypeStore`.
+- `vcf.rs` — VCF loader via `noodles-vcf`. Two-pass streaming: pass 1 counts bi-allelic SNPs surviving MAF and missingness filters, pass 2 allocates a `PackedStore` of the exact size and fills it. Phase 2 only supports dominant encoding; missing handling is `drop | impute-major | impute-minor`.
+- `reader.rs` — CSV/TSV matrix reader (transitional), plus `read_phenotype_tsv` and `align_phenotypes` used by the VCF path.
+- `store.rs` — `GenotypeStore` trait + two backends: `DenseStore` (one `u8` per genotype, column-major) and `PackedStore` (2 bits per genotype, column-major, 256-entry `DECODE_LUT`). All three round-tripped by `#[cfg(test)]` unit tests.
+- `dataset.rs` — `Dataset<S: GenotypeStore>` (store + phenotypes + sample IDs + active-variant filter) and `TreeSample` (per-tree subsample: subject indices, variant indices, shuffled-phenotype vector). Phenotype-weighted subject sampling for binary outcomes; uniform for continuous.
+- `tree.rs` — recursive `Node` decision tree, generic over `S`. Nodes carry `Vec<usize>` subject indices only (no copies of genotype data). Splits on the best Gini (binary) or SDR (continuous); compares against a shuffled-phenotype baseline and sets `neg=true` when shuffle beats real, which later flips importance to a penalty. `calc_gini<S>` / `calc_sdr<S>` are generic so `store.get` monomorphizes and inlines in the split hot loop.
+- `forest.rs` — `Forest::grow<S>` parallel across trees via `rayon`. `get_var_importances` sums per-variant importances across trees; `keep_vars` returns variants with z ≥ `z_keep`.
 - `statistics.rs` — `positive_mean` / `positive_std`; both **filter out negative values** (negatives represent shuffle-beats-real penalties, not measurements). Used only in forest-level z-score pruning; tree scoring uses inline Welford's.
 - `variants.rs` — `Variant { id, max_importance }`. `max_importance` is currently declared but unused.
 - `utils.rs` — rayon thread-pool init and CSV matrix-shape probe.
 
-## Incomplete / stubs — do not treat as active code
-
-- `src/genetic.rs` — sketch of a genetic-algorithm / paired-selection-frequency module. **Not registered in `main.rs`**, references fields/methods that don't exist on `Forest` (`trees` is `Option`, `get_vars` undefined). Leave alone unless explicitly asked to finish it.
-- `src/vcf.rs` — empty (`//TODO: parser for vcf file`). Same: not wired in.
-
 ## Known warnings
 
-None. Phase 0 cleared the `unused_must_use` on `data.set_genotype_indices(...)` (now `set_active_variants`).
+None. `Node::grow` now short-circuits on empty `sample_ixs` (small cohorts + phenotype-weighted sampling can legitimately yield zero-subject trees; the pre-existing integer-division quirk in `get_importance` would otherwise panic).
 
 ## Domain glossary
 
@@ -70,7 +86,7 @@ None. Phase 0 cleared the `unused_must_use` on `data.set_genotype_indices(...)` 
 
 ## Working conventions
 
-- Rust edition 2021 on toolchain 1.75. Dependencies pinned caret-style; clap constrained to `~4.4` because clap 4.5+ transitives (`clap_lex 1.x`) require edition2024, unavailable pre-Rust 1.85. If the toolchain gets bumped, clap can move to 4.5+.
-- Prefer `cargo check` over `cargo build` while iterating; first clean build pulls ~200 crates.
+- Rust edition 2021 on `stable` (pinned via `rust-toolchain.toml`). Dependencies pinned caret-style.
+- Prefer `cargo check` over `cargo build` while iterating; first clean build pulls ~100 crates (noodles-vcf transitively brings in noodles-bgzf, noodles-csi, noodles-tabix, plus indexmap/regex/etc.).
 - Output is stdout text (`## ITERATION`, `#OVERALL_IMPORTANCE`, variant/importance pairs); progress and status go to stderr via `eprintln!`. Don't switch to a logging crate without asking.
-- No test suite exists. Validate changes with `cargo check` + a small `cargo run` against generated data.
+- Unit tests live inline via `#[cfg(test)] mod tests` (see `store.rs`). Run with `cargo test`. Smoke tests: `cargo run --release -- run --csv test/data.csv ...` (CSV path) and `cargo run --release -- run --vcf test/tiny.vcf --pheno test/tiny.phen ...` (VCF path).

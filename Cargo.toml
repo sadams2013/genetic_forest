@@ -8,5 +8,7 @@ edition = "2021"
 csv = "1.1"
 rand = "0.8"
 rayon = "1.5"
-clap = { version = "~4.4", features = ["derive"] }
+clap = { version = "4", features = ["derive"] }
 indicatif = { version = "0.16", features = ["rayon"] }
+noodles-vcf = "0.87"
+noodles-bgzf = "0.40"
