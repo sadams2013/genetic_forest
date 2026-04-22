@@ -1,6 +1,6 @@
 # Modernization & Optimization Plan
 
-Living document. Reflects design discussion as of 2026-04-21.
+Living document. Reflects design discussion as of 2026-04-22.
 
 ## Goals
 
@@ -20,12 +20,12 @@ Living document. Reflects design discussion as of 2026-04-21.
 
 ## Scale targets
 
-| Mode | Samples | Variants | Storage | In-memory |
-|---|---|---|---|---|
-| SNP (large) | up to 100k | up to 1M | 2-bit packed (plink `.bed`) | 25 GB; mmap-friendly |
-| Symbolic (HLA etc.) | up to 100k | low thousands | Dense `u8` | < 1 GB |
+| Mode | Samples | Variants | In-memory representation |
+|---|---|---|---|
+| SNP (large) | up to 100k | up to 1M | 2-bit packed, column-major; ~25 GB |
+| Symbolic (HLA etc.) | up to 100k | low thousands | Dense `u8`, column-major; < 1 GB |
 
-Both modes reduce to the same internal abstraction: `n_samples × n_variants` binary matrix with per-variant string IDs. The difference is only in ingest and storage backing.
+Both modes reduce to the same internal abstraction: `n_samples × n_variants` binary matrix with per-variant string IDs. The difference is only in ingest and in-memory backing. There is no on-disk format owned by this tool — VCF is parsed on every run (see "VCF re-parse cost" in open questions).
 
 ---
 
@@ -33,16 +33,17 @@ Both modes reduce to the same internal abstraction: `n_samples × n_variants` bi
 
 ### Mode A — VCF (SNP analysis)
 
-- Parser: **`noodles`** (pure Rust; `cargo install`-friendly).
-- Filter at ingest: bi-allelic SNPs only, configurable MAF floor (default 0.01) and missingness ceiling (default 0.05).
+- Parser: **`noodles`** (pure Rust; `cargo install`-friendly). `.vcf`, `.vcf.gz` (bgzf) supported.
+- Filter during load: bi-allelic SNPs only, configurable MAF floor (default 0.01) and missingness ceiling (default 0.05).
 - Genotype encoding: configurable via `--encoding {additive,dominant,recessive}`. Default **dominant** (matches current `convert_test_data.py` behavior: any alt allele → 1).
-  - Note: current tree code only handles binary splits. Additive (0/1/2) would need either recoding to dominant/recessive at ingest, or tree-side multi-way splits. Start with dominant-only; revisit if the science needs it.
-- Missing genotypes: `--missing {drop,impute-major,impute-minor}`. Default `drop` variant if missingness > ceiling; otherwise impute to major allele.
+  - Note: current tree code only handles binary splits. Additive (0/1/2) would need either recoding to dominant/recessive on load, or tree-side multi-way splits. Start with dominant-only; revisit if the science needs it.
+- Missing genotypes: `--missing {drop,impute-major,impute-minor}`. Default `drop` variant if missingness > ceiling; otherwise impute to major allele. Imputation happens after MAF is computed from the pre-imputation call counts.
+- VCF is parsed and packed into memory on every run. No on-disk cache. See open questions.
 
 ### Mode B — symbolic / categorical
 
 - Input: TSV with header `sample_id\tvariant_id\t[dose]`, one row per (sample, carried variant). Dose optional (default 1).
-- One-hot into the binary matrix at ingest. Each unique `variant_id` becomes a column.
+- One-hot into the binary matrix at load time. Each unique `variant_id` becomes a column.
 - Same downstream pipeline as Mode A.
 
 ### Phenotype file (both modes)
@@ -57,21 +58,21 @@ Plain TSV, no header: `sample_id\tphenotype`. Phenotype is numeric.
 
 ## Storage & internal representation
 
-### `bedlike` packed format (Mode A)
+### Packed in-memory store (Mode A)
 
-Adopt plink `.bed` layout directly: 2 bits per genotype, column-major (one variant's samples contiguous), sample-major within a variant. Accompanied by `.bim` (variants) and `.fam` (samples) files.
+2 bits per genotype, column-major (one variant's samples contiguous), sample-major within a variant. Built in memory directly from the VCF stream; never persisted to disk. At 100k × 1M this is ~25 GB of resident memory — fits on a workstation, doesn't fit on a laptop.
 
-**Why plink format:** it's the standard for GWAS-scale genotype storage; tools like `bcftools`, `plink2`, `vcftools` all produce/consume it; users in this domain will already have data in this form; mmap access is trivial; zero re-invention.
+**Why packed in memory:** dense `u8` is 100 GB at target scale and won't fit. `.bed`-style 2-bit packing is a forced move for the storage density; the plink *format* isn't needed because we never persist.
 
-`ingest` subcommand converts VCF → `.bed`+`.bim`+`.fam` once. All subsequent runs operate on the packed files. Cheap to re-run analyses with different hyperparameters.
+**Why no disk format:** users already have VCF; forcing a second file format adds friction without value now that we're not amortizing parse cost across runs. If VCF parse time becomes a real problem, the answer is likely PGEN support (see open questions), not a proprietary sidecar.
 
-### In-memory representation
+### Accessor
 
-- Packed `.bed` memory-mapped read-only.
-- Accessor: `fn genotype(&self, sample_ix: usize, variant_ix: usize) -> u8`, two-bit unpack.
+- Backed by a plain `Vec<u8>` (4 genotypes per byte).
+- Accessor: `fn get(&self, sample_ix: usize, variant_ix: usize) -> u8`, two-bit unpack with a 256-entry lookup table for whole-byte decode paths.
 - Column iteration (variant at a time) is cache-coherent; this matches how the tree algorithm actually accesses data.
 
-For Mode B (symbolic), skip the packed format — use dense `Vec<u8>` column-major, same accessor interface.
+For Mode B (symbolic), skip packing — use dense `Vec<u8>` column-major, same `GenotypeStore` interface.
 
 ---
 
@@ -109,8 +110,7 @@ Clap 4 with subcommands. Clean break from current interface.
 ```
 genetic_forest <subcommand> [options]
 
-  ingest      Convert VCF → packed .bed+.bim+.fam
-  run         Grow forests, emit variant importances + tree topology
+  run         Grow forests on VCF input, emit variant importances + tree topology
   scan        Read tree topology, emit paired-selection-frequency table (epistasis hypotheses)
   symbolic    Grow forests on a symbolic variant table (HLA-style input)
 ```
@@ -126,7 +126,7 @@ genetic_forest <subcommand> [options]
 User's minimum invocation for a default SNP run:
 
 ```
-genetic_forest run --bed cohort.bed --pheno cohort.phen
+genetic_forest run --vcf cohort.vcf.gz --pheno cohort.phen
 ```
 
 ### Config file alternative
@@ -139,9 +139,13 @@ With `--<flag>` overrides applied on top. TOML schema TBD; sketch:
 
 ```toml
 [input]
-bed = "cohort.bed"
+vcf = "cohort.vcf.gz"
 pheno = "cohort.phen"
 outcome = "auto"
+encoding = "dominant"
+missing = "impute-major"
+maf_floor = 0.01
+missingness_ceiling = 0.05
 
 [stage1]
 n_tree = 10000
@@ -193,9 +197,10 @@ Implement paired-selection-frequency test. Replaces the stub in `src/genetic.rs`
 Minimal but targeted. No goldplating.
 
 1. **Unit tests** on `calc_gini`, `calc_sdr`, `positive_mean`, `positive_std` against hand-computed values.
-2. **Packed-accessor round-trip test**: write a small `.bed`, read each cell back, compare.
-3. **End-to-end smoke test**: synthetic dataset with planted epistatic pair (two variants whose *interaction* predicts phenotype, neither alone does), assert recovery in top-N by `scan`. Uses `scripts/generate_test_data.py` pattern extended with planted signal.
-4. **Null property test**: phenotype-shuffled data → z-score distribution of importances is roughly N(0,1). Sanity check that the shuffle baseline is calibrated.
+2. **`PackedStore` round-trip test**: fill a small store with a known pattern (all four 2-bit codes, odd `n_samples` so the last byte is partial), read every cell back, compare.
+3. **VCF loader smoke test**: tiny fixture VCF → `PackedStore` with expected cell values; exercises MAF filter, missingness filter, and dominant encoding.
+4. **End-to-end smoke test**: synthetic dataset with planted epistatic pair (two variants whose *interaction* predicts phenotype, neither alone does), assert recovery in top-N by `scan`. Uses `scripts/generate_test_data.py` pattern extended with planted signal and a VCF emitter.
+5. **Null property test**: phenotype-shuffled data → z-score distribution of importances is roughly N(0,1). Sanity check that the shuffle baseline is calibrated.
 
 ---
 
@@ -225,17 +230,19 @@ Each phase leaves the tool in a working state. Roughly ordered by dependency + v
 
 **Preserved quirk (flagged for Phase 6):** `Node::get_importance` subtracts child contributions via `(nl.node_n / n.n) as f64 * nl.score`. The original uses `usize / usize` division inside the cast, which is always 0 in practice (node_n < n for every child). The rewrite preserves this for behavior parity; revisit during null-shuffle calibration in Phase 6.
 
-### Phase 2 — packed storage + VCF ingest
+### Phase 2 — packed in-memory store + VCF loader
 
-- [ ] Plink `.bed`/`.bim`/`.fam` read/write via the `GenotypeStore` trait. Memory-mapped read path.
-- [ ] `ingest` subcommand: VCF → plink trio via `noodles`.
-- [ ] MAF/missingness filters at ingest.
-- [ ] Encoding flag (`--encoding dominant`, others deferred).
+- [ ] Generalize `Dataset` / `Forest` / `Tree` over `S: GenotypeStore` (currently hard-coded to `DenseStore`). Pure refactor, no behavior change.
+- [ ] Introduce clap subcommand harness: `run` (current CSV behavior preserved behind a `--csv` flag for dev/test), plus placeholders for `scan` / `symbolic`.
+- [ ] `PackedStore` (new `src/store.rs` impl): 2-bit column-major, 256-entry LUT decode, `GenotypeStore` impl.
+- [ ] VCF loader via `noodles` streaming into `PackedStore`. Bi-allelic SNP filter, MAF floor, missingness ceiling — all computed on pre-imputation call counts.
+- [ ] Encoding flag (`--encoding dominant`; additive/recessive deferred).
 - [ ] Missing-genotype handling (`--missing drop|impute-major|impute-minor`).
+- [ ] Wire `run --vcf --pheno` end-to-end; CSV path stays alive temporarily and is removed in Phase 3 or 4.
 
 ### Phase 3 — CLI redesign
 
-- [ ] Subcommand structure: `run`, `ingest`, `scan`, `symbolic`.
+- [ ] Finalize subcommand structure: `run`, `scan`, `symbolic`. (Harness introduced in Phase 2; this phase fills in `scan` / `symbolic` scaffolding and removes the transitional `--csv` dev flag.)
 - [ ] Defaults baked in per README best-known values.
 - [ ] Phenotype file support (`sample_id\tpheno` TSV).
 - [ ] Auto-detect binary vs. continuous outcome.
@@ -255,7 +262,8 @@ Each phase leaves the tool in a working state. Roughly ordered by dependency + v
 ### Phase 6 — validation
 
 - [ ] Unit tests on scoring + statistics functions.
-- [ ] Packed `.bed` round-trip test.
+- [ ] `PackedStore` round-trip test.
+- [ ] VCF loader smoke test (small fixture).
 - [ ] Synthetic-epistasis smoke test.
 - [ ] Null-shuffle z-score calibration test.
 
@@ -267,3 +275,6 @@ Each phase leaves the tool in a working state. Roughly ordered by dependency + v
 - **Continuous genotype dosages** (from imputation). VCF `GT` fields are 0/1/2; `DS` or `GP` fields encode uncertainty. Currently ignored. Could be a Phase 7+ addition.
 - **Tree-topology output format.** Current text format is ad-hoc. Choose between: stabilize current format, switch to JSON, or a binary format (Arrow?). Affects `scan`'s ingest. Probably keep current format, stabilize it with a version header.
 - **Packed-accessor performance** at 100k × 1M scale. May need to revisit if profiling shows the 2-bit unpack is a bottleneck in the hot path. Worst case: add a "dense hot path" for per-tree subsamples where we materialize the sampled columns into a dense slab (one-time cost per tree).
+- **VCF re-parse cost.** VCF is parsed and packed in memory on every `run`; no on-disk cache. At 100k × 1M this is likely tens of minutes of parse before the first tree grows. Acceptable for the initial release. If it becomes a real bottleneck the right answer is PGEN support (below), not a proprietary sidecar cache — PGEN already exists, is fast to load, and is what this tool's users will have if they've been living in plink2.
+- **PGEN (plink2) input support.** Natural follow-on to VCF-only. A `PgenLoader` sits next to the VCF loader and streams records into the same `PackedStore`; the `GenotypeStore` trait doesn't change. Caveats: PGEN is substantially more complex than `.bed` (multi-allelic records, variable-length encoding, optional hardcall/dosage separation), and as of writing there is no mature pure-Rust parser — the practical path is FFI to upstream `pgenlib`, which pulls in a C/C++ build dependency. Defer until there's user demand; do not let its complexity leak into the VCF path.
+- **Genotype `Dataset` generalization.** `Dataset.store` is currently typed as `DenseStore` concretely. Phase 2 must generalize to either `Dataset<S: GenotypeStore>` (monomorphized, keeps `get` inlinable) or `Box<dyn GenotypeStore>` (dynamic dispatch in the hot loop). The hot-path call frequency argues strongly for the generic; documented here so the choice is made deliberately rather than by accident.
