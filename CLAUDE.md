@@ -40,13 +40,14 @@ python3 scripts/generate_test_data.py <num_vars> <num_samples> <max_pheno> > tes
 ## Module map
 
 - `main.rs` — clap CLI, orchestrates selection → prune → iterate. `input_file_type` dispatches on suffix (csv/tsv only; `.gz` and others unsupported).
-- `reader.rs` — CSV/TSV reader, builds `GenoMatrix` and `Vec<Variant>`.
-- `matrix.rs` — `GenoMatrix` (sparse `CsMat<u8>` genotypes + phenotypes) and `GenoMatrixSlice` (per-tree subject/variant subsample). Phenotype-weighted subject sampling for binary outcomes; uniform for continuous.
-- `tree.rs` — recursive `Node` decision tree. Splits on the best Gini (binary) or SDR (continuous) score; compares against a shuffled-phenotype baseline and encodes worse-than-shuffle splits as *negative* scores that later flip importance to a penalty.
+- `reader.rs` — CSV/TSV reader, builds `Dataset` and `Vec<Variant>`.
+- `store.rs` — `GenotypeStore` trait + `DenseStore` (column-major `Vec<u8>`). Phase 2 will add a packed `.bed` backend behind the same trait.
+- `dataset.rs` — `Dataset` (store + phenotypes + sample IDs + active-variant filter) and `TreeSample` (per-tree subsample: subject indices, variant indices, shuffled-phenotype vector). Phenotype-weighted subject sampling for binary outcomes; uniform for continuous.
+- `tree.rs` — recursive `Node` decision tree. Nodes carry `Vec<usize>` subject indices only (no copies of genotype data). Splits on the best Gini (binary) or SDR (continuous); compares against a shuffled-phenotype baseline and sets `neg=true` when shuffle beats real, which later flips importance to a penalty.
 - `forest.rs` — `Forest::grow` parallel across trees via `rayon`. `get_var_importances` sums per-variant importances across trees; `keep_vars` returns variants with z ≥ `z_keep`.
-- `statistics.rs` — `mean` / `std_deviation`; both **filter out negative values** (negatives represent shuffle-beats-real penalties, not measurements).
+- `statistics.rs` — `positive_mean` / `positive_std`; both **filter out negative values** (negatives represent shuffle-beats-real penalties, not measurements). Used only in forest-level z-score pruning; tree scoring uses inline Welford's.
 - `variants.rs` — `Variant { id, max_importance }`. `max_importance` is currently declared but unused.
-- `utils.rs` — rayon thread-pool init, min/max-index helpers (both compare on `abs()`), matrix-shape probe.
+- `utils.rs` — rayon thread-pool init and CSV matrix-shape probe.
 
 ## Incomplete / stubs — do not treat as active code
 
@@ -55,7 +56,7 @@ python3 scripts/generate_test_data.py <num_vars> <num_samples> <max_pheno> > tes
 
 ## Known warnings
 
-- `src/main.rs:92` — `&data.set_genotype_indices(k_vars)` triggers `unused_must_use`. The leading `&` is spurious; fix is `data.set_genotype_indices(k_vars);`. Do not "fix" by binding to `_` — that hides a real typo.
+None. Phase 0 cleared the `unused_must_use` on `data.set_genotype_indices(...)` (now `set_active_variants`).
 
 ## Domain glossary
 

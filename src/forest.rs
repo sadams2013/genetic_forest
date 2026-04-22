@@ -1,13 +1,14 @@
 // Copyright 2020 Solomon M. Adams, PharmD, PhD
 // Licensed under the MIT license
 
-//! Random Forest Algorithm
-//! Manages the creation and organization of decision trees
+//! Random-forest orchestration.
+//! Grows trees in parallel over a `Dataset`, aggregates variant importances,
+//! and prunes to the top-z survivors for the iterative stage.
 
-use crate::tree;
-use crate::matrix;
-use crate::variants;
+use crate::dataset::Dataset;
 use crate::statistics;
+use crate::tree;
+use crate::variants;
 
 use rayon::prelude::*;
 use indicatif::ParallelProgressIterator;
@@ -15,47 +16,38 @@ use indicatif::ParallelProgressIterator;
 use std::io;
 use std::collections::HashMap;
 
-/// Hyperparameters
-/// n_tree = number of trees
-/// mtry = fraction of variants to be selected for each tree
-/// min_node_size = minimum number of samples in a node to be considered for a split
-/// subj_fraction = fraction of subjects to be selected for each tree
+/// n_tree         number of trees
+/// mtry           fraction of active variants each tree samples
+/// max_depth      maximum node depth
+/// subj_fraction  fraction of subjects each tree samples
 pub struct HyperParameters {
     pub n_tree: i32,
     pub mtry: f64,
     pub max_depth: i32,
     pub subj_fraction: f64,
-    pub continuous_outcome: bool
+    pub continuous_outcome: bool,
 }
 
 pub struct Forest {
     hyperparameters: HyperParameters,
-    pub trees: Option<Vec<tree::Node>>
+    pub trees: Option<Vec<tree::Node>>,
 }
 
 impl Forest {
-
     pub fn new(hp: HyperParameters) -> Self {
-
-        Forest {
-            hyperparameters: hp,
-            trees: None
-        }
+        Forest { hyperparameters: hp, trees: None }
     }
 
     pub fn update_hyperparameters(&mut self, hp: HyperParameters) {
-        self.hyperparameters = hp
+        self.hyperparameters = hp;
     }
 
-    pub fn grow(&mut self, gm: &matrix::GenoMatrix) -> Result<(), io::Error> {
-        let t: Vec<tree::Node> = (0..self.hyperparameters.n_tree).into_par_iter()
-        .progress_count(self.hyperparameters.n_tree as u64)
-        .map(|_| -> tree::Node {
-            match make_tree(gm, &self.hyperparameters) {
-                Ok(tree) => return tree,
-                Err(_) => return tree::Node::empty_node()
-            };
-        }).collect();
+    pub fn grow(&mut self, dataset: &Dataset) -> Result<(), io::Error> {
+        let t: Vec<tree::Node> = (0..self.hyperparameters.n_tree)
+            .into_par_iter()
+            .progress_count(self.hyperparameters.n_tree as u64)
+            .map(|_| make_tree(dataset, &self.hyperparameters))
+            .collect();
         self.trees = Some(t);
         Ok(())
     }
@@ -69,20 +61,19 @@ impl Forest {
                     tree_imps.entry(var).or_default().extend(imp);
                 }
             }
-        };
+        }
         for (var, imp) in tree_imps {
             var_imps.insert(var, imp.iter().sum());
-        };
+        }
         var_imps
     }
-
 
     pub fn keep_vars(&self, z_keep: f64) -> Vec<usize> {
         let mut vars: Vec<usize> = Vec::new();
         let tree_imps = self.get_var_importances();
         let importances: Vec<&f64> = tree_imps.values().collect();
-        let imp_mean: f64 = statistics::positive_mean(&importances);
-        let imp_sd: f64 = statistics::positive_std(&importances);
+        let imp_mean = statistics::positive_mean(&importances);
+        let imp_sd = statistics::positive_std(&importances);
         println!("{:?}", imp_mean);
         for (var, imp) in tree_imps {
             if ((imp - imp_mean) / imp_sd) >= z_keep {
@@ -91,8 +82,7 @@ impl Forest {
         }
         vars
     }
-    
-    /// print the variant + importance to stdout
+
     pub fn print_var_importance(&self, variants: &Vec<variants::Variant>) {
         let tree_imps = self.get_var_importances();
         for (var, imp) in tree_imps {
@@ -101,18 +91,7 @@ impl Forest {
     }
 }
 
-
-
-/// Connection to the tree lib for making the decision trees
-/// Outside of impl block since it is 'kind of' an independent operator
-/// that spawns / returns the tree
-fn make_tree(gm: &matrix::GenoMatrix, hp: &HyperParameters) -> Result<tree::Node, io::Error> {
-    let sample = gm.make_slice(hp.mtry, hp.subj_fraction);
-    let data = gm.get_slice_data(&sample);
-    let tree_data = tree::NodeData {
-        phenos: data.0,
-        phenos_shuffle: data.1,
-        genos: data.2
-    };
-    Ok(tree::Node::grow(tree_data, hp.max_depth, sample, hp.continuous_outcome))
+fn make_tree(dataset: &Dataset, hp: &HyperParameters) -> tree::Node {
+    let sample = dataset.make_tree_sample(hp.mtry, hp.subj_fraction);
+    tree::Node::grow(dataset, &sample, hp.max_depth, hp.continuous_outcome)
 }

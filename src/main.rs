@@ -2,7 +2,8 @@
 // Licensed under the MIT license
 
 pub mod reader;
-pub mod matrix;
+pub mod store;
+pub mod dataset;
 pub mod tree;
 pub mod forest;
 pub mod utils;
@@ -70,30 +71,30 @@ fn main() {
     let args = Args::parse();
     let filetype: u8 = input_file_type(&args.file_path);
     let mut data = match filetype {
-        1 => reader::read_matrix_csv(&args.file_path, &",", &args.continuous_outcome),
-        2 => reader::read_matrix_csv(&args.file_path, &"\t", &args.continuous_outcome),
+        1 => reader::read_matrix_csv(&args.file_path, ",", args.continuous_outcome),
+        2 => reader::read_matrix_csv(&args.file_path, "\t", args.continuous_outcome),
         _ => panic!("Filetype not supported!"),
     };
     let variants = match filetype {
-        1 => reader::read_variant_table(&args.variant_file_path, &",", &data.n_genotypes),
-        2 => reader::read_variant_table(&args.variant_file_path, &"\t", &data.n_genotypes),
+        1 => reader::read_variant_table(&args.variant_file_path, ",", data.n_variants()),
+        2 => reader::read_variant_table(&args.variant_file_path, "\t", data.n_variants()),
         _ => panic!("Filetype not supported!"),
     };
     utils::make_thread_pool(args.threads);
     eprintln!("Growing initial forest");
     let hp = forest::HyperParameters {
-        n_tree: args.n_tree, 
-        mtry: args.mtry, 
-        max_depth: args.max_depth, 
+        n_tree: args.n_tree,
+        mtry: args.mtry,
+        max_depth: args.max_depth,
         subj_fraction: args.subj_fraction,
-        continuous_outcome: args.continuous_outcome
+        continuous_outcome: args.continuous_outcome,
     };
     let hp2 = forest::HyperParameters {
-        n_tree: args.n_tree_2, 
-        mtry: args.mtry_2, 
-        max_depth: args.max_depth_2, 
+        n_tree: args.n_tree_2,
+        mtry: args.mtry_2,
+        max_depth: args.max_depth_2,
         subj_fraction: args.subj_fraction_2,
-        continuous_outcome: args.continuous_outcome
+        continuous_outcome: args.continuous_outcome,
     };
     let mut f = forest::Forest::new(hp);
     match f.grow(&data) {
@@ -106,29 +107,27 @@ fn main() {
     f.print_var_importance(&variants);
     let k_vars = f.keep_vars(args.z_keep);
     eprintln!("Keeping {:?} variants and initiating iterative grow and prune.", &k_vars.len());
-    data.set_genotype_indices(k_vars);
+    data.set_active_variants(k_vars);
     f.update_hyperparameters(hp2);
-    for n in 1..&args.n_iter + 1 {
+    for n in 1..args.n_iter + 1 {
         eprintln!("Growing forest {:?} of {:?}", n, &args.n_iter);
         match f.grow(&data) {
             Ok(_) => (),
             Err(err) => {
                 println!("Error in iteration {:?}: {}; breaking and returning results!", n, err);
-                break
+                break;
             }
         }
         println!("## ITERATION: {}", n);
         println!("#OVERALL_IMPORTANCE");
         f.print_var_importance(&variants);
         if args.output_forest {
-            //Output trees
             for tree in f.trees.as_ref().unwrap() {
                 println!("#TREE");
                 tree.print(&0, "0");
-            };
+            }
         }
     }
-
 }
 
 /// Determine input filetype based on suffix

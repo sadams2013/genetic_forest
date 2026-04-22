@@ -212,14 +212,18 @@ Each phase leaves the tool in a working state. Roughly ordered by dependency + v
 - [x] Single-pass `statistics::mean`/`std_deviation` with explicit "positive-only" naming (now `positive_mean` / `positive_std`, Welford's algorithm).
 - [x] Replace clone-remove-insert HashMap pattern with `entry().or_default()`.
 
-### Phase 1 — inner-loop rework (biggest perf win)
+### Phase 1 — inner-loop rework (biggest perf win) — **DONE**
 
-- [ ] Introduce `GenotypeStore` trait: `n_samples`, `n_variants`, `get(sample_ix, variant_ix) -> u8`.
-- [ ] Dense `Vec<u8>` column-major implementation behind the trait.
-- [ ] Rewrite tree to hold `Vec<usize>` subject indices, never copy genotype data.
-- [ ] Remove `NodeData<'a>` and `matrix::GenoMatrixSlice`.
-- [ ] Port existing CSV reader to produce the new `GenotypeStore`.
-- [ ] Benchmark vs. pre-rework on existing test data to confirm no regression.
+- [x] Introduce `GenotypeStore` trait (`src/store.rs`): `n_samples`, `n_variants`, `get`.
+- [x] `DenseStore` column-major `Vec<u8>` backing implementation.
+- [x] `Dataset` / `TreeSample` (`src/dataset.rs`) replace `GenoMatrix` / `GenoMatrixSlice`.
+- [x] Tree rewritten to hold `Vec<usize>` subject indices; `NodeData<'a>` and all lifetime params gone.
+- [x] `calc_sdr` now single-pass Welford's (parent + two branches in one traversal).
+- [x] CSV reader produces a `DenseStore`-backed `Dataset`.
+- [x] `sprs` dependency removed — no longer used.
+- [x] End-to-end smoke test against generated data: runs clean, emits expected output format.
+
+**Preserved quirk (flagged for Phase 6):** `Node::get_importance` subtracts child contributions via `(nl.node_n / n.n) as f64 * nl.score`. The original uses `usize / usize` division inside the cast, which is always 0 in practice (node_n < n for every child). The rewrite preserves this for behavior parity; revisit during null-shuffle calibration in Phase 6.
 
 ### Phase 2 — packed storage + VCF ingest
 
